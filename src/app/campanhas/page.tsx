@@ -823,18 +823,17 @@ export default function CampanhasPage() {
             <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 text-gray-800 space-y-2">
               <p className="font-bold text-[#ff751f]">Escala em Dia</p>
               <p className="text-sm">
-                Informamos que os pedidos referentes à escala do próximo mês já estão sendo recebidos.
-                Lembrando que todo pedido deve ser enviado até o <b>dia 10</b>.
+                Informamos que os pedidos referentes à escala do próximo mês já estão sendo recebidos por aqui.
               </p>
               <p className="text-sm">
-                Caso alguém tenha algum pedido, observação ou necessidade específica, pode encaminhar diretamente no meu privado ou no privado da supervisora Ivânia.
+                Lembramos que todas as solicitações devem ser enviadas até o <b>dia 10</b>.
               </p>
               <p className="text-sm">
-                Reforçamos que, com a nova escala de atendimento, todos os operadores passarão a trabalhar no modelo <b>5x2</b>.
-                Por isso, pedimos que <b>todos</b> enviem suas solicitações, não somente aqueles que possuem alguma preferência ou necessidade relacionada aos finais de semana.
+                Com a nova escala de atendimento, todos os operadores passarão a trabalhar no modelo <b>5x2</b>.
+                Por isso, pedimos que <b>todos</b> encaminhem suas solicitações, não apenas aqueles que possuem preferências ou necessidades relacionadas aos finais de semana.
               </p>
               <p className="text-sm">
-                O rodízio será <b>geral e contínuo</b>, contemplando todos os operadores. Portanto, é importante que qualquer observação seja informada antecipadamente para que possamos avaliar e organizar a escala da melhor maneira possível.
+                O rodízio será <b>geral e contínuo</b>, contemplando todos os operadores. Portanto, é importante que qualquer pedido, observação ou necessidade específica seja informado antecipadamente por aqui, para que possamos avaliar e organizar a escala da melhor maneira possível.
               </p>
               <p className="text-sm">Em caso de dúvidas, seguimos à disposição!</p>
             </div>

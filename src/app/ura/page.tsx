@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabaseClient'
 
 type Empresa = {
@@ -94,7 +94,7 @@ function buildHolidays(year: number): Holiday[] {
   const fixed = (m: number, d: number) => new Date(year, m - 1, d)
 
   const list: Holiday[] = [
-    { nome: 'Confraternização Universal', data: fixed(1, 1) },
+    { nome: 'Ano Novo (Confraternização Universal)', data: fixed(1, 1) },
     { nome: 'Carnaval', data: carnaval },
     { nome: 'Paixão de Cristo', data: paixao },
     { nome: 'Tiradentes', data: fixed(4, 21) },
@@ -131,6 +131,63 @@ function getHolidayByRule(today: Date): Holiday {
   }
 
   return holidays[0]
+}
+
+/** Lista de feriados de y-1 até y+1, ordenada */
+function holidaysAround(year: number): Holiday[] {
+  return [...buildHolidays(year - 1), ...buildHolidays(year), ...buildHolidays(year + 1)].sort(
+    (a, b) => a.data.getTime() - b.data.getTime(),
+  )
+}
+
+/** Feriado vizinho (dir = 1 → próximo, dir = -1 → anterior) */
+function holidayVizinho(h: Holiday, dir: 1 | -1): Holiday {
+  const lista = holidaysAround(h.data.getFullYear())
+  const i = lista.findIndex((x) => toYYYYMMDD(x.data) === toYYYYMMDD(h.data))
+  return lista[i + dir]
+}
+
+type RegistroSalvo = {
+  empresa_id: string
+  status_operacao: string | null
+  quem_adicionou: string | null
+  responsavel_ura: string | null
+  observacao: string | null
+}
+
+function linhaDoRegistro(emp: Empresa, r?: RegistroSalvo): LinhaEmpresa {
+  return {
+    empresa_id: emp.id,
+    nome: emp.nome,
+    atende: r ? String(r.status_operacao || '').toLowerCase() === 'sim' : true,
+    quemAdicionou: r?.quem_adicionou ?? '',
+    responsavelUra: r?.responsavel_ura ?? '',
+    observacao: r?.observacao ?? '',
+  }
+}
+
+async function buscarRegistros(dataISO: string) {
+  const { data, error } = await supabase
+    .from('operacao_empresas')
+    .select('empresa_id, status_operacao, quem_adicionou, responsavel_ura, observacao')
+    .eq('data', dataISO)
+  if (error) throw error
+  const map = new Map<string, RegistroSalvo>()
+  ;(data || []).forEach((r: RegistroSalvo) => map.set(r.empresa_id, r))
+  return map
+}
+
+const CAMPOS_COMPARADOS: { campo: keyof LinhaEmpresa; label: string }[] = [
+  { campo: 'atende', label: 'Call center vai atender?' },
+  { campo: 'quemAdicionou', label: 'Quem adicionou' },
+  { campo: 'responsavelUra', label: 'Responsável pela URA' },
+  { campo: 'observacao', label: 'Observação' },
+]
+
+function valorCampo(l: LinhaEmpresa, campo: keyof LinhaEmpresa) {
+  const v = l[campo]
+  if (typeof v === 'boolean') return v ? 'SIM' : 'NÃO'
+  return String(v ?? '').trim()
 }
 
 /** =========================
@@ -188,17 +245,42 @@ function ToggleSimNao({
  *  Página
  *  ========================= */
 export default function OperacaoEmpresaPage() {
-  const [holiday, setHoliday] = useState<Holiday>(() => getHolidayByRule(new Date()))
+  const [holidayPadrao, setHolidayPadrao] = useState<Holiday>(() => getHolidayByRule(new Date()))
+  const [holiday, setHoliday] = useState<Holiday>(holidayPadrao)
+  const selecaoManual = useRef(false)
+  const [recarregar, setRecarregar] = useState(0)
+
   const [linhas, setLinhas] = useState<LinhaEmpresa[]>([])
   const [empresas, setEmpresas] = useState<Empresa[]>([])
+  const [regsAnterior, setRegsAnterior] = useState<Map<string, RegistroSalvo>>(new Map())
   const [carregando, setCarregando] = useState(true)
   const [salvando, setSalvando] = useState(false)
+  const [aplicando, setAplicando] = useState(false)
+  const [mostrarDiferencas, setMostrarDiferencas] = useState(false)
 
   const totalEmpresas = useMemo(() => linhas.length, [linhas])
+  const holidayKey = toYYYYMMDD(holiday.data)
+  const proximoFeriado = useMemo(() => holidayVizinho(holiday, 1), [holidayKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const feriadoAnterior = useMemo(() => holidayVizinho(holiday, -1), [holidayKey]) // eslint-disable-line react-hooks/exhaustive-deps
+  const vendoOutroFeriado = holidayKey !== toYYYYMMDD(holidayPadrao.data)
 
-  // Atualiza feriado automaticamente
+  // Opções do filtro: 3 feriados antes do atual até 10 depois
+  const opcoesFeriado = useMemo(() => {
+    const lista = holidaysAround(holidayPadrao.data.getFullYear())
+    const i = lista.findIndex((h) => toYYYYMMDD(h.data) === toYYYYMMDD(holidayPadrao.data))
+    const opcoes = lista.slice(Math.max(0, i - 3), i + 11)
+    if (!opcoes.some((h) => toYYYYMMDD(h.data) === holidayKey)) opcoes.push(holiday)
+    return opcoes.sort((a, b) => a.data.getTime() - b.data.getTime())
+  }, [holidayPadrao, holidayKey]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Atualiza feriado padrão automaticamente (sem sobrescrever um filtro escolhido pelo usuário)
   useEffect(() => {
-    const tick = () => setHoliday(getHolidayByRule(new Date()))
+    const tick = () => {
+      const h = getHolidayByRule(new Date())
+      const mesmo = (prev: Holiday) => toYYYYMMDD(prev.data) === toYYYYMMDD(h.data)
+      setHolidayPadrao((prev) => (mesmo(prev) ? prev : h))
+      if (!selecaoManual.current) setHoliday((prev) => (mesmo(prev) ? prev : h))
+    }
     tick()
     const id = setInterval(tick, 30 * 60 * 1000)
     return () => clearInterval(id)
@@ -208,7 +290,14 @@ export default function OperacaoEmpresaPage() {
     setLinhas((prev) => prev.map((l) => (l.empresa_id === empresa_id ? { ...l, ...patch } : l)))
   }
 
-  // 1) Carrega lista de empresas e cria linhas padrão
+  function selecionarFeriado(dataISO: string) {
+    const h = opcoesFeriado.find((x) => toYYYYMMDD(x.data) === dataISO)
+    if (!h) return
+    selecaoManual.current = dataISO !== toYYYYMMDD(holidayPadrao.data)
+    setHoliday(h)
+  }
+
+  // 1) Carrega lista de empresas
   useEffect(() => {
     async function carregarEmpresas() {
       try {
@@ -227,17 +316,7 @@ export default function OperacaoEmpresaPage() {
         }))
 
         setEmpresas(emps)
-
-        const base: LinhaEmpresa[] = emps.map((emp) => ({
-          empresa_id: emp.id,
-          nome: emp.nome,
-          atende: true,
-          quemAdicionou: '',
-          responsavelUra: '',
-          observacao: '',
-        }))
-
-        setLinhas(base)
+        setLinhas(emps.map((emp) => linhaDoRegistro(emp)))
       } catch (err) {
         console.error('Erro ao carregar empresas', err)
         alert('Não foi possível carregar empresas.')
@@ -249,52 +328,65 @@ export default function OperacaoEmpresaPage() {
     carregarEmpresas()
   }, [])
 
-  // 2) Sempre que mudar feriado/data OU quando empresas carregarem,
-  //    busca registros já salvos e preenche na tela (mantém persistência)
+  // 2) Sempre que mudar o feriado selecionado, busca os registros dele
+  //    e os do feriado anterior (para mostrar as diferenças)
   useEffect(() => {
     if (!empresas.length) return
+    let cancelado = false
 
     async function carregarRegistrosSalvos() {
       try {
         setCarregando(true)
-
-        const dataISO = toYYYYMMDD(holiday.data)
-
-        const { data: regs, error } = await supabase
-          .from('operacao_empresas')
-          .select('empresa_id, status_operacao, quem_adicionou, responsavel_ura, observacao, feriado, data')
-          .eq('data', dataISO) // se "data" for DATE no banco, isso funciona
-          .order('empresa_id', { ascending: true })
-
-        if (error) throw error
-
-        const map = new Map<string, any>()
-        ;(regs || []).forEach((r: any) => map.set(r.empresa_id, r))
-
-        setLinhas((prev) =>
-          prev.map((l) => {
-            const r = map.get(l.empresa_id)
-            if (!r) return l
-
-            return {
-              ...l,
-              atende: String(r.status_operacao || '').toLowerCase() === 'sim',
-              quemAdicionou: r.quem_adicionou ?? '',
-              responsavelUra: r.responsavel_ura ?? '',
-              observacao: r.observacao ?? '',
-            }
-          }),
-        )
+        const [atual, anterior] = await Promise.all([
+          buscarRegistros(holidayKey),
+          buscarRegistros(toYYYYMMDD(feriadoAnterior.data)),
+        ])
+        if (cancelado) return
+        setLinhas(empresas.map((emp) => linhaDoRegistro(emp, atual.get(emp.id))))
+        setRegsAnterior(anterior)
       } catch (err) {
         console.error('Erro ao carregar registros salvos', err)
-        // sem alert aqui pra não ficar chato
       } finally {
-        setCarregando(false)
+        if (!cancelado) setCarregando(false)
       }
     }
 
     carregarRegistrosSalvos()
-  }, [holiday.data, empresas.length]) // (se quiser, pode colocar holiday.nome também)
+    return () => {
+      cancelado = true
+    }
+  }, [holidayKey, empresas, recarregar]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Diferenças entre o que está na tela e o feriado anterior salvo
+  const diferencas = useMemo(() => {
+    if (!regsAnterior.size) return []
+    const lista: { empresa_id: string; empresa: string; campo: string; antes: string; agora: string }[] = []
+    for (const l of linhas) {
+      const anterior = linhaDoRegistro({ id: l.empresa_id, nome: l.nome }, regsAnterior.get(l.empresa_id))
+      for (const { campo, label } of CAMPOS_COMPARADOS) {
+        const antes = valorCampo(anterior, campo)
+        const agora = valorCampo(l, campo)
+        if (antes !== agora) {
+          lista.push({ empresa_id: l.empresa_id, empresa: l.nome, campo: label, antes, agora })
+        }
+      }
+    }
+    return lista
+  }, [linhas, regsAnterior])
+
+  const empresasAlteradas = useMemo(() => new Set(diferencas.map((d) => d.empresa_id)), [diferencas])
+
+  function montarPayload(h: Holiday) {
+    return linhas.map((l) => ({
+      data: toYYYYMMDD(h.data),
+      feriado: h.nome,
+      empresa_id: l.empresa_id,
+      status_operacao: l.atende ? 'Sim' : 'Não',
+      quem_adicionou: l.quemAdicionou?.trim() || null,
+      responsavel_ura: l.responsavelUra?.trim() || null,
+      observacao: l.observacao?.trim() || null,
+    }))
+  }
 
   async function salvarTudo(e: React.FormEvent) {
     e.preventDefault()
@@ -307,32 +399,14 @@ export default function OperacaoEmpresaPage() {
     try {
       setSalvando(true)
 
-      const dataISO = toYYYYMMDD(holiday.data)
-      const feriadoNome = holiday.nome
-
-      const payload = linhas.map((l) => ({
-        data: dataISO,
-        feriado: feriadoNome,
-        empresa_id: l.empresa_id,
-        status_operacao: l.atende ? 'Sim' : 'Não',
-        quem_adicionou: l.quemAdicionou?.trim() || null,
-        responsavel_ura: l.responsavelUra?.trim() || null,
-        observacao: l.observacao?.trim() || null,
-      }))
-
       // ✅ UPSERT para atualizar se já existir (precisa UNIQUE em data+empresa_id)
       const { error } = await supabase
         .from('operacao_empresas')
-        .upsert(payload, { onConflict: 'data,empresa_id' })
+        .upsert(montarPayload(holiday), { onConflict: 'data,empresa_id' })
 
       if (error) throw error
 
       alert('Registros salvos! ✅')
-
-      // ✅ NÃO RESETAR OS CAMPOS
-      // Se quiser, pode só recarregar do banco pra garantir:
-      // (mas não é obrigatório)
-      // await carregarRegistrosSalvos()  <-- (aqui teria que virar função fora do useEffect)
     } catch (err: any) {
       console.error(err)
       alert('Erro ao salvar: ' + (err?.message || 'Erro desconhecido'))
@@ -341,10 +415,55 @@ export default function OperacaoEmpresaPage() {
     }
   }
 
+  async function aplicarNoProximoFeriado() {
+    if (!linhas.length) {
+      alert('Nenhuma empresa carregada.')
+      return
+    }
+
+    const prox = proximoFeriado
+    const proxISO = toYYYYMMDD(prox.data)
+
+    try {
+      setAplicando(true)
+
+      const { count, error: errCount } = await supabase
+        .from('operacao_empresas')
+        .select('empresa_id', { count: 'exact', head: true })
+        .eq('data', proxISO)
+      if (errCount) throw errCount
+
+      let msg =
+        `Aplicar as regras de "${holiday.nome}" (${formatBR(holiday.data)}) para o próximo feriado ` +
+        `"${prox.nome}" (${formatBR(prox.data)})?\n\n` +
+        'Serão copiados os dados exibidos na tela (atende, quem adicionou, responsável pela URA e observação) de todas as empresas.'
+      if (count && count > 0) {
+        msg += `\n\n⚠ O feriado "${prox.nome}" já possui ${count} registro(s), que serão SUBSTITUÍDOS.`
+      }
+      if (!confirm(msg)) return
+
+      const { error } = await supabase
+        .from('operacao_empresas')
+        .upsert(montarPayload(prox), { onConflict: 'data,empresa_id' })
+      if (error) throw error
+
+      selecaoManual.current = proxISO !== toYYYYMMDD(holidayPadrao.data)
+      setHoliday(prox)
+      setMostrarDiferencas(true)
+      alert(`Regras aplicadas para ${prox.nome} (${formatBR(prox.data)})! ✅\nAgora você está visualizando esse feriado.`)
+    } catch (err: any) {
+      console.error(err)
+      alert('Erro ao aplicar no próximo feriado: ' + (err?.message || 'Erro desconhecido'))
+    } finally {
+      setAplicando(false)
+    }
+  }
+
   async function resetTela() {
     // “Cancelar” = voltar o feriado padrão atual e recarregar do banco
-    setHoliday(getHolidayByRule(new Date()))
-    // não limpa linhas aqui; o useEffect vai repuxar os dados do feriado atual
+    selecaoManual.current = false
+    setHoliday(holidayPadrao)
+    setRecarregar((n) => n + 1)
   }
 
   const tableMaxH = 'max-h-[calc(100vh-260px)]'
@@ -385,12 +504,110 @@ export default function OperacaoEmpresaPage() {
 
           {/* faixa: feriado */}
           <div className="px-6 py-4">
-            <label className="text-[12px] font-extrabold text-[#1f2a37]">FERIADO</label>
-            <div className="mt-1 flex items-center gap-3 rounded-xl border bg-white px-3 py-3 shadow-sm">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <label className="text-[12px] font-extrabold text-[#1f2a37]">FERIADO</label>
+              <div className="flex items-center gap-2">
+                <label htmlFor="filtro-feriado" className="text-[12px] font-extrabold text-[#1f2a37]">
+                  FILTRAR FERIADO
+                </label>
+                <select
+                  id="filtro-feriado"
+                  value={holidayKey}
+                  onChange={(e) => selecionarFeriado(e.target.value)}
+                  className="rounded-lg border bg-white px-3 py-2 text-[12px] font-semibold text-[#1f2a37] outline-none focus:ring-2 focus:ring-[#7fb9d7]"
+                >
+                  {opcoesFeriado.map((h) => {
+                    const k = toYYYYMMDD(h.data)
+                    return (
+                      <option key={k} value={k}>
+                        {formatBR(h.data)} — {h.nome}
+                        {k === toYYYYMMDD(holidayPadrao.data) ? ' (atual)' : ''}
+                      </option>
+                    )
+                  })}
+                </select>
+              </div>
+            </div>
+            <div className="mt-1 flex flex-wrap items-center gap-3 rounded-xl border bg-white px-3 py-3 shadow-sm">
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#183a63] text-white">
                 🎯
               </div>
               <div className="text-sm font-extrabold tracking-wide text-[#183a63]">{holiday.nome}</div>
+              {vendoOutroFeriado && (
+                <span className="rounded-full bg-amber-50 px-3 py-1 text-[11px] font-bold text-amber-700 ring-1 ring-amber-200">
+                  Visualizando outro feriado — atual: {holidayPadrao.nome}
+                </span>
+              )}
+
+              <button
+                type="button"
+                onClick={aplicarNoProximoFeriado}
+                disabled={aplicando || carregando || linhas.length === 0}
+                className="ml-auto rounded-xl border border-[#5ea7cf] bg-white px-4 py-2 text-[12px] font-extrabold text-[#2b7fae] shadow-sm hover:bg-[#eef6fb] disabled:opacity-50"
+                title="Copia as informações desta tela para o próximo feriado"
+              >
+                {aplicando
+                  ? 'APLICANDO…'
+                  : `APLICAR REGRAS PARA O PRÓXIMO FERIADO (${proximoFeriado.nome} – ${formatBR(proximoFeriado.data)})`}
+              </button>
+            </div>
+
+            {/* diferenças em relação ao feriado anterior */}
+            <div className="mt-3 rounded-xl border bg-[#f8fafc] px-3 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-[12px] text-[#1f2a37]">
+                  <b>Diferenças em relação ao feriado anterior:</b> {feriadoAnterior.nome} ({formatBR(feriadoAnterior.data)})
+                  {' — '}
+                  {carregando ? (
+                    'carregando…'
+                  ) : !regsAnterior.size ? (
+                    <span className="text-gray-500">feriado anterior sem registros salvos para comparar.</span>
+                  ) : diferencas.length === 0 ? (
+                    <span className="font-semibold text-green-700">nenhuma diferença.</span>
+                  ) : (
+                    <span className="font-semibold text-[#c2410c]">
+                      {diferencas.length} diferença(s) em {empresasAlteradas.size} empresa(s).
+                    </span>
+                  )}
+                </div>
+                {diferencas.length > 0 && !carregando && (
+                  <button
+                    type="button"
+                    onClick={() => setMostrarDiferencas((v) => !v)}
+                    className="rounded-lg border bg-white px-3 py-1.5 text-[12px] font-bold text-[#1f2a37] shadow-sm hover:bg-gray-50"
+                  >
+                    {mostrarDiferencas ? 'OCULTAR DIFERENÇAS' : 'VER DIFERENÇAS'}
+                  </button>
+                )}
+              </div>
+
+              {mostrarDiferencas && diferencas.length > 0 && !carregando && (
+                <div className="mt-3 max-h-64 overflow-auto rounded-lg border bg-white">
+                  <table className="w-full text-left text-[12px]">
+                    <thead className="sticky top-0 bg-[#f3f4f6] text-[#1f2a37]">
+                      <tr>
+                        <th className="px-3 py-2 font-extrabold">EMPRESA</th>
+                        <th className="px-3 py-2 font-extrabold">CAMPO</th>
+                        <th className="px-3 py-2 font-extrabold">{feriadoAnterior.nome.toUpperCase()}</th>
+                        <th className="px-3 py-2 font-extrabold">{holiday.nome.toUpperCase()}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {diferencas.map((d, i) => (
+                        <tr key={`${d.empresa_id}-${d.campo}`} className={i % 2 === 0 ? 'bg-white' : 'bg-[#f8fafc]'}>
+                          <td className="border-t px-3 py-2 font-bold text-[#1f2a37]">{d.empresa}</td>
+                          <td className="border-t px-3 py-2 text-gray-700">{d.campo}</td>
+                          <td className="border-t px-3 py-2 text-red-700 line-through decoration-red-300">{d.antes || '—'}</td>
+                          <td className="border-t px-3 py-2 font-semibold text-green-700">{d.agora || '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                  <p className="border-t px-3 py-2 text-[11px] text-gray-500">
+                    * Compara o que está na tela (inclusive alterações ainda não salvas) com o que foi salvo no feriado anterior.
+                  </p>
+                </div>
+              )}
             </div>
           </div>
 
@@ -428,7 +645,17 @@ export default function OperacaoEmpresaPage() {
                         'border-t',
                       ].join(' ')}
                     >
-                      <div className="px-4 py-3 text-[12px] font-bold text-[#1f2a37]">{l.nome}</div>
+                      <div className="px-4 py-3 text-[12px] font-bold text-[#1f2a37]">
+                        {l.nome}
+                        {empresasAlteradas.has(l.empresa_id) && (
+                          <span
+                            className="ml-2 inline-block rounded-full bg-orange-50 px-2 py-0.5 text-[10px] font-bold text-[#c2410c] ring-1 ring-orange-200"
+                            title={`Diferente de ${feriadoAnterior.nome}`}
+                          >
+                            alterado
+                          </span>
+                        )}
+                      </div>
 
                       <div className="px-4 py-3">
                         <ToggleSimNao

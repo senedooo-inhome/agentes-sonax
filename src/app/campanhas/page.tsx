@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabaseClient'
 type Nicho = 'SAC' | 'Clínica'
 
 export default function CampanhasPage() {
-  const [aba, setAba] = useState<'elogio'|'reciclagem'|'vale'|'fone'>('elogio')
+  const [aba, setAba] = useState<'elogio'|'reciclagem'|'vale'|'fone'|'escala'>('elogio')
 
   const hoje = new Date().toISOString().slice(0,10)
 
@@ -290,6 +290,74 @@ export default function CampanhasPage() {
     }
   }
 
+  // --- Escala em Dia ---
+  const diasSemana = ['Segunda','Terça','Quarta','Quinta','Sexta','Sábado','Domingo'] as const
+  const proximoMes = (() => {
+    const d = new Date()
+    const p = new Date(d.getFullYear(), d.getMonth() + 1, 1)
+    return `${p.getFullYear()}-${String(p.getMonth() + 1).padStart(2, '0')}`
+  })()
+  const prazoEscalaEncerrado = new Date().getDate() > 10
+
+  const [escalaForm, setEscalaForm] = useState({
+    data: hoje,
+    nome: '',
+    nicho: 'SAC' as Nicho,
+    mes_referencia: proximoMes,
+    dias_folga: [] as string[],
+    observacao: '',
+    ciente: false
+  })
+  const [enviandoEscala, setEnviandoEscala] = useState(false)
+
+  function alternarDiaFolga(dia: string) {
+    setEscalaForm(formAtual => ({
+      ...formAtual,
+      dias_folga: formAtual.dias_folga.includes(dia)
+        ? formAtual.dias_folga.filter(d => d !== dia)
+        : [...formAtual.dias_folga, dia]
+    }))
+  }
+
+  async function enviarEscala(e: React.FormEvent) {
+    e.preventDefault()
+    if (!escalaForm.nome.trim()) { alert('Informe seu nome completo.'); return }
+    if (!escalaForm.mes_referencia) { alert('Informe o mês da escala.'); return }
+    if (escalaForm.dias_folga.length > 2) { alert('No modelo 5x2 selecione no máximo 2 dias de folga de preferência.'); return }
+    if (!escalaForm.observacao.trim()) { alert('Descreva seu pedido ou observação. Caso não tenha, informe "Sem observações".'); return }
+    if (!escalaForm.ciente) { alert('Confirme que está ciente das regras da nova escala.'); return }
+
+    try {
+      setEnviandoEscala(true)
+      const { error } = await supabase.from('campanha_escala').insert([{
+        data: escalaForm.data,
+        nome: escalaForm.nome.trim(),
+        nicho: escalaForm.nicho,
+        mes_referencia: escalaForm.mes_referencia,
+        dias_folga: escalaForm.dias_folga.length
+          ? diasSemana.filter(d => escalaForm.dias_folga.includes(d)).join(', ')
+          : null,
+        observacao: escalaForm.observacao.trim(),
+        ciente: escalaForm.ciente
+      }])
+      if (error) throw error
+      alert('Pedido de escala enviado com sucesso!')
+      setEscalaForm({
+        data: hoje,
+        nome: '',
+        nicho: 'SAC',
+        mes_referencia: proximoMes,
+        dias_folga: [],
+        observacao: '',
+        ciente: false
+      })
+    } catch (err: any) {
+      alert('Erro ao enviar: ' + err.message)
+    } finally {
+      setEnviandoEscala(false)
+    }
+  }
+
   return (
     <main className="min-h-screen bg-[#f5f6f7] p-6">
       <div className="mx-auto max-w-3xl space-y-6">
@@ -322,6 +390,12 @@ export default function CampanhasPage() {
             onClick={()=>setAba('fone')}
           >
             Solicitar novo fone
+          </button>
+          <button
+            className={`px-4 py-2 rounded-lg text-sm font-semibold ${aba==='escala'?'bg-[#2687e2] text-white':'bg-gray-100 text-gray-700'}`}
+            onClick={()=>setAba('escala')}
+          >
+            Escala em Dia
           </button>
         </div>
 
@@ -638,7 +712,7 @@ export default function CampanhasPage() {
               </button>
             </form>
           </div>
-        ) : (
+        ) : aba==='fone' ? (
           // --- Aba SOLICITAR NOVO FONE ---
           <div className="rounded-xl bg-white p-6 shadow space-y-4">
             <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 text-gray-800">
@@ -740,6 +814,104 @@ export default function CampanhasPage() {
 
               <button type="submit" disabled={enviandoFone || buscandoCep} className="rounded-lg bg-[#2687e2] px-4 py-2 font-semibold text-white hover:bg-blue-600 disabled:opacity-50">
                 {enviandoFone ? 'Enviando…' : 'Solicitar novo fone'}
+              </button>
+            </form>
+          </div>
+        ) : (
+          // --- Aba ESCALA EM DIA ---
+          <div className="rounded-xl bg-white p-6 shadow space-y-4">
+            <div className="rounded-lg border border-orange-200 bg-orange-50 p-4 text-gray-800 space-y-2">
+              <p className="font-bold text-[#ff751f]">Escala em Dia</p>
+              <p className="text-sm">
+                Informamos que os pedidos referentes à escala do próximo mês já estão sendo recebidos.
+                Lembrando que todo pedido deve ser enviado até o <b>dia 10</b>.
+              </p>
+              <p className="text-sm">
+                Caso alguém tenha algum pedido, observação ou necessidade específica, pode encaminhar diretamente no meu privado ou no privado da supervisora Ivânia.
+              </p>
+              <p className="text-sm">
+                Reforçamos que, com a nova escala de atendimento, todos os operadores passarão a trabalhar no modelo <b>5x2</b>.
+                Por isso, pedimos que <b>todos</b> enviem suas solicitações, não somente aqueles que possuem alguma preferência ou necessidade relacionada aos finais de semana.
+              </p>
+              <p className="text-sm">
+                O rodízio será <b>geral e contínuo</b>, contemplando todos os operadores. Portanto, é importante que qualquer observação seja informada antecipadamente para que possamos avaliar e organizar a escala da melhor maneira possível.
+              </p>
+              <p className="text-sm">Em caso de dúvidas, seguimos à disposição!</p>
+            </div>
+
+            {prazoEscalaEncerrado && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">
+                ⚠ O prazo para pedidos (dia 10) deste mês já passou. Seu pedido será registrado, mas poderá não ser considerado na escala do próximo mês.
+              </div>
+            )}
+
+            <form onSubmit={enviarEscala} className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Data</label>
+                  <input type="date" value={escalaForm.data} onChange={e=>setEscalaForm({...escalaForm, data:e.target.value})} className="w-full rounded-lg border p-2 text-[#535151]" />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Mês da escala</label>
+                  <input type="month" value={escalaForm.mes_referencia} onChange={e=>setEscalaForm({...escalaForm, mes_referencia:e.target.value})} className="w-full rounded-lg border p-2 text-[#535151]" />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Nome completo</label>
+                  <input type="text" value={escalaForm.nome} onChange={e=>setEscalaForm({...escalaForm, nome:e.target.value})} className="w-full rounded-lg border p-2 text-[#535151]" placeholder="Seu nome completo" />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Nicho</label>
+                  <select value={escalaForm.nicho} onChange={e=>setEscalaForm({...escalaForm, nicho: e.target.value as Nicho})} className="w-full rounded-lg border p-2 text-[#535151]">
+                    {['SAC','Clínica'].map(n=>(
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Dias de folga de preferência (opcional, até 2)</label>
+                <div className="flex flex-wrap gap-2">
+                  {diasSemana.map(dia => {
+                    const marcado = escalaForm.dias_folga.includes(dia)
+                    return (
+                      <button
+                        key={dia}
+                        type="button"
+                        onClick={()=>alternarDiaFolga(dia)}
+                        className={`rounded-lg border px-3 py-1.5 text-sm font-semibold ${marcado ? 'border-[#2687e2] bg-[#2687e2] text-white' : 'border-gray-200 bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                      >
+                        {dia}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="mt-1 text-xs text-gray-500">* A preferência será avaliada, mas o rodízio é geral e contínuo entre todos os operadores.</p>
+              </div>
+
+              <div>
+                <label className="block text-sm font-semibold mb-1 text-[#ff751f]">Pedido, observação ou necessidade específica</label>
+                <textarea
+                  rows={4}
+                  value={escalaForm.observacao}
+                  onChange={e=>setEscalaForm({...escalaForm, observacao:e.target.value})}
+                  className="w-full rounded-lg border p-2 text-[#535151]"
+                  placeholder='Descreva seu pedido. Caso não tenha, escreva "Sem observações".'
+                />
+              </div>
+
+              <div className="flex items-start gap-2 rounded-lg bg-gray-50 p-3">
+                <input id="escala-ciente" type="checkbox" className="mt-1 h-4 w-4" checked={escalaForm.ciente} onChange={e=>setEscalaForm({...escalaForm, ciente:e.target.checked})} />
+                <label htmlFor="escala-ciente" className="text-sm font-semibold text-[#ff751f]">
+                  Estou ciente de que a nova escala será no modelo 5x2, com rodízio geral e contínuo, e que os pedidos devem ser enviados até o dia 10.
+                </label>
+              </div>
+
+              <button type="submit" disabled={enviandoEscala} className="rounded-lg bg-[#2687e2] px-4 py-2 font-semibold text-white hover:bg-blue-600 disabled:opacity-50">
+                {enviandoEscala ? 'Enviando…' : 'Enviar pedido de escala'}
               </button>
             </form>
           </div>

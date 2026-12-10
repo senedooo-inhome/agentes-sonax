@@ -11,7 +11,7 @@ type StatusFone =
 
 type Linha = {
   id: string
-  campanha: 'Elogio Premiado' | 'Reciclagem' | 'Vale' | 'Solicitar novo fone'
+  campanha: 'Elogio Premiado' | 'Reciclagem' | 'Vale' | 'Solicitar novo fone' | 'Escala em Dia'
   data: string
   nicho?: 'SAC' | 'Clínica' | '-'   // Vale não tem nicho → '-'
   nome: string
@@ -40,6 +40,10 @@ type Linha = {
   telefone?: string | null
   email?: string | null
   status_fone?: StatusFone | null
+  // Escala em Dia
+  mes_referencia?: string | null
+  dias_folga?: string | null
+  observacao?: string | null
 
   created_at: string
 }
@@ -94,6 +98,12 @@ export default function RelatoriosCampanhas() {
     setDataIni(ini.toISOString().slice(0,10)); setDataFim(fim.toISOString().slice(0,10))
   }
 
+  function diaSeguinte(dia: string) {
+    const [a, m, d] = dia.split('-').map(Number)
+    const prox = new Date(Date.UTC(a, m - 1, d + 1))
+    return prox.toISOString().slice(0, 10)
+  }
+
   async function buscar() {
     setLoading(true)
     try {
@@ -121,12 +131,19 @@ export default function RelatoriosCampanhas() {
         .select('id, created_at, data, nome, cep, rua, numero, bairro, cidade, estado, cpf, telefone, email, ciente, status_fone')
         .gte('data', dataIni).lte('data', dataFim)
 
+      // ESCALA EM DIA
+      const escalaQ = supabase
+        .from('campanha_escala')
+        .select('id, created_at, data, nicho, nome, mes_referencia, dias_folga, observacao, ciente')
+        .gte('data', dataIni).lt('data', diaSeguinte(dataFim)) // funciona com coluna date ou timestamptz
+
       const [
         { data: elogios, error: e1 },
         { data: recs, error: e2 },
         { data: vales, error: e3 },
-        { data: fones, error: e4 }
-      ] = await Promise.all([elogiosQ, reciclagemQ, valeQ, foneQ])
+        { data: fones, error: e4 },
+        { data: escalas, error: e5 }
+      ] = await Promise.all([elogiosQ, reciclagemQ, valeQ, foneQ, escalaQ])
 
       if (e1) throw e1
       if (e2) throw e2
@@ -191,7 +208,24 @@ export default function RelatoriosCampanhas() {
         created_at: r.created_at
       }))
 
-      let all = [...L1, ...L2, ...L3, ...L4]
+      if (e5) {
+        console.error('Erro ao consultar campanha_escala:', e5)
+        throw new Error(`Não foi possível consultar os pedidos de escala: ${e5.message}. Verifique a política SELECT/RLS da tabela campanha_escala.`)
+      }
+      const L5: Linha[] = (escalas ?? []).map((r:any)=>({
+        id: r.id,
+        campanha: 'Escala em Dia',
+        data: String(r.data ?? '').slice(0, 10),
+        nicho: r.nicho ?? '-',
+        nome: r.nome ?? '',
+        mes_referencia: r.mes_referencia,
+        dias_folga: r.dias_folga,
+        observacao: r.observacao,
+        ciente: r.ciente,
+        created_at: r.created_at
+      }))
+
+      let all = [...L1, ...L2, ...L3, ...L4, ...L5]
 
       // Filtros de campanha/nicho/nome
       if (fCampanha !== 'Todas') all = all.filter(l => l.campanha === fCampanha as any)
@@ -267,6 +301,11 @@ export default function RelatoriosCampanhas() {
     setSalvandoStatusId(null)
   }
 
+  function formatarMes(mes: string) {
+    const [ano, m] = mes.split('-')
+    return m && ano ? `${m}/${ano}` : mes
+  }
+
   // CSV
   function csvEscape(v: any) { return `"${String(v ?? '').replace(/"/g,'""')}"` }
   function exportarCSV() {
@@ -278,6 +317,7 @@ export default function RelatoriosCampanhas() {
       'Empresas prioridade','Empresas dificuldade','Preparado','Preferência','Duas no mesmo dia',
       'Valor','Ciente',
       'CEP','Rua','Número','Bairro','Cidade','Estado','CPF','Telefone','E-mail','Status do fone',
+      'Mês da escala','Dias de folga (preferência)','Observação da escala',
       'Criado em'
     ]
     const rows = linhas.map(l => [
@@ -310,6 +350,10 @@ export default function RelatoriosCampanhas() {
       l.telefone ?? '',
       l.email ?? '',
       l.campanha === 'Solicitar novo fone' ? (l.status_fone ?? 'Aguardando aprovação') : '',
+      // Escala em Dia
+      l.mes_referencia ? formatarMes(l.mes_referencia) : '',
+      l.dias_folga ?? '',
+      l.observacao ?? '',
       // fim
       new Date(l.created_at).toLocaleString('pt-BR')
     ].map(csvEscape).join(';'))
@@ -384,7 +428,7 @@ export default function RelatoriosCampanhas() {
                 onChange={e=>setFCampanha(e.target.value)}
                 className="w-full rounded-lg border p-2 text-[#535151]"
               >
-                {['Todas','Elogio Premiado','Reciclagem','Vale','Solicitar novo fone'].map(c=><option key={c} value={c}>{c}</option>)}
+                {['Todas','Elogio Premiado','Reciclagem','Vale','Solicitar novo fone','Escala em Dia'].map(c=><option key={c} value={c}>{c}</option>)}
               </select>
             </div>
             {/* Filtro novo */}
@@ -524,6 +568,11 @@ export default function RelatoriosCampanhas() {
                               <span className="font-semibold" style={{color:'#ff751f'}}>Ciente:</span> {l.ciente===true?'Sim':l.ciente===false?'Não':'-'}
                             </div>
                           </>
+                        ) : l.campanha==='Escala em Dia' ? (
+                          <>
+                            <div><span className="font-semibold" style={{color:'#ff751f'}}>Mês da escala:</span> {l.mes_referencia ? formatarMes(l.mes_referencia) : '-'}</div>
+                            <div><span className="font-semibold" style={{color:'#ff751f'}}>Folga (preferência):</span> {l.dias_folga ?? 'Sem preferência'}</div>
+                          </>
                         ) : (
                           <>
                             <div><span className="font-semibold" style={{color:'#ff751f'}}>Telefone:</span> {l.telefone ?? '-'}</div>
@@ -550,6 +599,11 @@ export default function RelatoriosCampanhas() {
                           </>
                         ) : l.campanha==='Vale' ? (
                           '-'
+                        ) : l.campanha==='Escala em Dia' ? (
+                          <>
+                            <div className="whitespace-pre-line">{l.observacao ?? '-'}</div>
+                            <div><span className="font-semibold" style={{color:'#ff751f'}}>Ciente:</span> {l.ciente===true?'Sim':l.ciente===false?'Não':'-'}</div>
+                          </>
                         ) : (
                           <>
                             <div><span className="font-semibold" style={{color:'#ff751f'}}>CEP:</span> {l.cep ?? '-'}</div>
